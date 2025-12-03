@@ -1,1 +1,7 @@
-Explaing how to run each file and 
+## How to Run Files?  
+
+##  Data 
+
+## Tasks
+
+## Comparision Results 
