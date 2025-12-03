@@ -15,3 +15,14 @@ The Draft repo for "A GPU Performance Benchmark for Small Language Models in Car
 | Mistral | - | - | - | 
 | **CardioLM (Ours)** | - | - | - |
 
+## Quickstart
+
+### Train
+
+#### Cold-start Initialization
+
+##### Data preparation
+
+Download the Cold-start dataset [CardioLM Bench](https://huggingface.co/datasets/codereinforcement/PASC_Dataset).
+
+
