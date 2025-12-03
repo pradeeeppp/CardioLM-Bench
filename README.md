@@ -7,7 +7,7 @@ The Draft repo for "A GPU Performance Multimodal Benchmark for Small Language Mo
 
 | Model | Video Echonet | Image NIH CXR | FH Text |
 | ----- | ------------- | ------------- | ---- |
-| Qwen2.5-VL-7B | - | - | - |
+| Qwen2.5-VL-3B | - | - | - |
 | MetaLlama | - | - | - |
 | ClinicalBert | - | - | - |
 | Phi-Vision | - | - | - |
