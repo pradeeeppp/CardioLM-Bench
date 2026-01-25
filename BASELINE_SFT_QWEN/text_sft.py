@@ -33,6 +33,9 @@ import re
 import time
 import argparse
 import logging
+import subprocess
+import urllib.request
+from pathlib import Path
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from typing import Dict, List, Optional, Any, Tuple
@@ -89,7 +92,7 @@ class Config:
     num_epochs: int = 10
     batch_size: int = 8
     gradient_accumulation_steps: int = 4
-    learning_rate: float = 1e-4
+    learning_rate: float = 5e-5
     weight_decay: float = 0.01
     warmup_ratio: float = 0.1
     max_grad_norm: float = 1.0
@@ -121,9 +124,13 @@ class Config:
     
     def __post_init__(self):
         self.model_name = TEXT_MODELS.get(self.model_key, self.model_key)
+        self.datasets_dir = os.path.join(self.project_root, "datasets")
         self.checkpoint_dir = os.path.join(self.project_root, "checkpoints")
+        self.results_dir = os.path.join(self.project_root, "results")
         self.logs_dir = os.path.join(self.project_root, "logs")
+        os.makedirs(self.datasets_dir, exist_ok=True)
         os.makedirs(self.checkpoint_dir, exist_ok=True)
+        os.makedirs(self.results_dir, exist_ok=True)
         os.makedirs(self.logs_dir, exist_ok=True)
     
     def save(self, path: str):
@@ -194,6 +201,99 @@ def setup_logging(log_dir: str, name: str) -> logging.Logger:
 
 
 # =============================================================================
+# DATASET DOWNLOAD
+# =============================================================================
+
+def download_framingham_dataset(datasets_dir: str, logger: Optional[logging.Logger] = None) -> str:
+    """Download Framingham dataset"""
+    dataset_dir = os.path.join(datasets_dir, "framingham")
+    csv_path = os.path.join(dataset_dir, "framingham.csv")
+    
+    # Check if already downloaded
+    if os.path.exists(csv_path):
+        if logger:
+            logger.info(f"Dataset already exists at {csv_path}")
+        else:
+            print(f"Dataset already exists at {csv_path}")
+        return csv_path
+    
+    if logger:
+        logger.info("="*60)
+        logger.info("DOWNLOADING FRAMINGHAM DATASET")
+        logger.info("="*60)
+        logger.info(f"Download location: {dataset_dir}")
+    else:
+        print("="*60)
+        print("DOWNLOADING FRAMINGHAM DATASET")
+        print("="*60)
+        print(f"Download location: {dataset_dir}")
+    
+    os.makedirs(dataset_dir, exist_ok=True)
+    
+    # Try to download from common sources
+    urls = [
+        "https://raw.githubusercontent.com/selva86/datasets/master/framingham.csv",
+        "https://www.kaggle.com/datasets/aasheesh200/framingham-heart-study-dataset",
+    ]
+    
+    # Try Kaggle first if credentials exist
+    kaggle_dir = os.path.expanduser("~/.kaggle")
+    kaggle_json = os.path.join(kaggle_dir, "kaggle.json")
+    
+    if os.path.exists(kaggle_json):
+        try:
+            from kaggle.api.kaggle_api_extended import KaggleApi
+            api = KaggleApi()
+            api.authenticate()
+            
+            # Try common Framingham dataset names
+            for dataset_name in ["aasheesh200/framingham-heart-study-dataset", "dileep070/heart-disease-prediction-using-logistic-regression"]:
+                try:
+                    api.dataset_download_files(
+                        dataset=dataset_name,
+                        path=dataset_dir,
+                        quiet=False,
+                        unzip=True
+                    )
+                    # Find CSV file
+                    for file in os.listdir(dataset_dir):
+                        if file.endswith('.csv') and 'framingham' in file.lower():
+                            csv_path = os.path.join(dataset_dir, file)
+                            if logger:
+                                logger.info(f"✓ Download complete! CSV: {csv_path}")
+                            else:
+                                print(f"✓ Download complete! CSV: {csv_path}")
+                            return csv_path
+                except:
+                    continue
+        except ImportError:
+            pass
+    
+    # Fallback: Try direct download
+    try:
+        if logger:
+            logger.info("Trying direct download...")
+        else:
+            print("Trying direct download...")
+        
+        urllib.request.urlretrieve(urls[0], csv_path)
+        
+        if logger:
+            logger.info(f"✓ Download complete! CSV: {csv_path}")
+        else:
+            print(f"✓ Download complete! CSV: {csv_path}")
+        
+        return csv_path
+    except Exception as e:
+        raise RuntimeError(
+            f"Failed to download Framingham dataset. Please download manually from:\n"
+            f"- Kaggle: https://www.kaggle.com/datasets/aasheesh200/framingham-heart-study-dataset\n"
+            f"- Or provide the CSV file path with --data argument.\n"
+            f"Error: {e}"
+        )
+
+
+# =============================================================================
 # DATA PROCESSING
 # =============================================================================
 
@@ -255,9 +355,9 @@ def row_to_clinical_text(row: pd.Series) -> str:
 
 
 PROMPT_TEMPLATES = [
-    "Based on the following patient profile, predict the 10-year risk of coronary heart disease (CHD). Respond with 1 for high risk or 0 for low risk.",
-    "Analyze this patient's cardiovascular risk factors and predict CHD likelihood within 10 years. Answer: 1 (will develop CHD) or 0 (will not develop CHD).",
-    "Review the patient data below and assess 10-year CHD risk. Output only 0 or 1.",
+    "You are a cardiologist. Based on the following patient profile, predict the 10-year risk of coronary heart disease (CHD). Respond with only 1 for high risk or 0 for low risk.",
+    "As a cardiovascular risk assessment expert, analyze this patient's risk factors and predict CHD likelihood within 10 years. Answer with only 1 (will develop CHD) or 0 (will not develop CHD).",
+    "Review the patient data below and assess 10-year CHD risk. Output only the number 0 or 1.",
 ]
 
 SYSTEM_PROMPTS = [
@@ -847,11 +947,11 @@ def evaluate_test(model, tokenizer, test_loader, device: str, logger: logging.Lo
 def parse_args():
     parser = argparse.ArgumentParser(description="Text SFT for Framingham CHD Prediction")
     
-    parser.add_argument("--data", type=str, required=True, help="Path to Framingham CSV")
+    parser.add_argument("--data", type=str, default=None, help="Path to Framingham CSV (auto-downloads if not provided)")
     parser.add_argument("--model", type=str, default="qwen2.5-3b", choices=list(TEXT_MODELS.keys()))
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--batch-size", type=int, default=8)
-    parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--lr", type=float, default=5e-5)
     parser.add_argument("--resume", type=str, default=None, help="Path to checkpoint to resume")
     parser.add_argument("--output-dir", type=str, default="./outputs/text_sft")
     parser.add_argument("--seed", type=int, default=42)
@@ -886,7 +986,15 @@ def main():
     logger.info("TEXT SFT - FRAMINGHAM CHD PREDICTION")
     logger.info("="*60)
     logger.info(f"Model: {config.model_name}")
-    logger.info(f"Data: {args.data}")
+    
+    # Download dataset if not provided
+    if args.data is None:
+        logger.info("Dataset path not provided, downloading dataset...")
+        data_path = download_framingham_dataset(config.datasets_dir, logger)
+    else:
+        data_path = args.data
+    
+    logger.info(f"Data: {data_path}")
     logger.info(f"Epochs: {config.num_epochs}")
     logger.info(f"Batch size: {config.batch_size}")
     logger.info(f"Resume: {args.resume}")
@@ -901,7 +1009,7 @@ def main():
     
     # Load data
     train_loader, val_loader, test_loader, class_weights = prepare_data(
-        args.data, tokenizer, config
+        data_path, tokenizer, config
     )
     
     # Train
@@ -913,11 +1021,42 @@ def main():
     test_metrics = evaluate_test(model, tokenizer, test_loader, config.device, logger)
     results["test_metrics"] = test_metrics
     
-    # Save final results
-    with open(os.path.join(config.project_root, "final_results.json"), "w") as f:
+    # Print all metrics
+    logger.info("="*60)
+    logger.info("FINAL TRAINING RESULTS")
+    logger.info("="*60)
+    logger.info(f"Best {config.early_stopping_metric}: {results.get('best_metric', 'N/A'):.4f}")
+    logger.info(f"Total epochs trained: {results.get('total_epochs', 'N/A')}")
+    
+    # Load best checkpoint metrics for detailed results
+    best_checkpoint = os.path.join(config.checkpoint_dir, "best", "metrics.json")
+    if os.path.exists(best_checkpoint):
+        with open(best_checkpoint, 'r') as f:
+            best_metrics = json.load(f)
+        logger.info("\nBest Checkpoint Validation Metrics:")
+        for key, value in sorted(best_metrics.items()):
+            if key.startswith("val_") and isinstance(value, (int, float)):
+                logger.info(f"  {key}: {value:.4f}")
+    
+    logger.info("\nTest Set Metrics:")
+    for key, value in sorted(test_metrics.items()):
+        if isinstance(value, (int, float)):
+            logger.info(f"  {key}: {value:.4f}")
+        else:
+            logger.info(f"  {key}: {value}")
+    
+    # Save final results to results directory
+    results_path = os.path.join(config.results_dir, "final_results.json")
+    with open(results_path, "w") as f:
         json.dump(results, f, indent=2, default=str)
     
-    logger.info(f"All results saved to: {config.project_root}")
+    logger.info("\n" + "="*60)
+    logger.info("FILE LOCATIONS")
+    logger.info("="*60)
+    logger.info(f"Results saved to: {results_path}")
+    logger.info(f"Checkpoints saved to: {config.checkpoint_dir}")
+    logger.info(f"Dataset stored at: {config.datasets_dir}")
+    logger.info(f"Logs stored at: {config.logs_dir}")
 
 
 if __name__ == "__main__":

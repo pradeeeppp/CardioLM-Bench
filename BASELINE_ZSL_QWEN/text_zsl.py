@@ -65,6 +65,14 @@ class Config:
     output_dir: str = "./outputs/text_zsl"
     device: str = "cuda"
     
+    def __post_init__(self):
+        self.datasets_dir = os.path.join(self.output_dir, "datasets")
+        self.results_dir = os.path.join(self.output_dir, "results")
+        self.logs_dir = os.path.join(self.output_dir, "logs")
+        os.makedirs(self.datasets_dir, exist_ok=True)
+        os.makedirs(self.results_dir, exist_ok=True)
+        os.makedirs(self.logs_dir, exist_ok=True)
+    
     @property
     def model_name(self):
         return TEXT_MODELS.get(self.model_key, self.model_key)
@@ -88,7 +96,7 @@ def setup_logging(log_dir: str, name: str) -> logging.Logger:
     logger.handlers = []
     
     fh = logging.FileHandler(os.path.join(log_dir, f"{name}.log"))
-    fh.setFormatter(logging.Formatter("%(asctime)s | %(message)s"))
+    fh.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
     logger.addHandler(fh)
     
     ch = logging.StreamHandler()
@@ -337,15 +345,19 @@ def print_results(metrics: Dict[str, float], model_name: str, logger: logging.Lo
     logger.info("="*60)
     logger.info(f"ZERO-SHOT RESULTS: {model_name}")
     logger.info("="*60)
-    logger.info(f"Accuracy:    {metrics['accuracy']:.4f} ({metrics['accuracy']*100:.1f}%)")
-    logger.info(f"Precision:   {metrics['precision']:.4f}")
-    logger.info(f"Recall:      {metrics['recall']:.4f}")
-    logger.info(f"F1 Score:    {metrics['f1']:.4f}")
-    logger.info(f"Specificity: {metrics.get('specificity', 0):.4f}")
-    logger.info("-"*60)
-    logger.info(f"Confusion Matrix:")
-    logger.info(f"  TN={metrics.get('tn', 0)}, FP={metrics.get('fp', 0)}")
-    logger.info(f"  FN={metrics.get('fn', 0)}, TP={metrics.get('tp', 0)}")
+    logger.info("\nClassification Metrics:")
+    logger.info(f"  Accuracy:    {metrics['accuracy']:.4f} ({metrics['accuracy']*100:.1f}%)")
+    logger.info(f"  Precision:   {metrics['precision']:.4f}")
+    logger.info(f"  Recall:      {metrics['recall']:.4f}")
+    logger.info(f"  F1 Score:    {metrics['f1']:.4f}")
+    logger.info(f"  Specificity: {metrics.get('specificity', 0):.4f}")
+    if 'auc_roc' in metrics:
+        logger.info(f"  AUC-ROC:     {metrics['auc_roc']:.4f}")
+    logger.info("\nConfusion Matrix:")
+    logger.info(f"  True Negatives (TN):  {metrics.get('tn', 0)}")
+    logger.info(f"  False Positives (FP): {metrics.get('fp', 0)}")
+    logger.info(f"  False Negatives (FN): {metrics.get('fn', 0)}")
+    logger.info(f"  True Positives (TP):  {metrics.get('tp', 0)}")
     logger.info("="*60)
 
 
@@ -428,25 +440,33 @@ def main():
         logger.info("\n" + "="*60)
         logger.info("SUMMARY - ALL MODELS")
         logger.info("="*60)
-        logger.info(f"{'Model':<20} {'Accuracy':<10} {'F1':<10} {'Precision':<10} {'Recall':<10}")
-        logger.info("-"*60)
+        logger.info(f"{'Model':<20} {'Accuracy':<12} {'F1':<12} {'Precision':<12} {'Recall':<12} {'Specificity':<12}")
+        logger.info("-"*80)
         for model_key, result in all_results.items():
             if result["status"] == "success":
                 m = result["metrics"]
-                logger.info(f"{model_key:<20} {m['accuracy']:<10.4f} {m['f1']:<10.4f} {m['precision']:<10.4f} {m['recall']:<10.4f}")
+                logger.info(f"{model_key:<20} {m['accuracy']:<12.4f} {m['f1']:<12.4f} {m['precision']:<12.4f} {m['recall']:<12.4f} {m.get('specificity', 0):<12.4f}")
             else:
-                logger.info(f"{model_key:<20} ERROR")
+                logger.info(f"{model_key:<20} ERROR: {result.get('error', 'Unknown')}")
         
-        # Save
-        with open(os.path.join(args.output_dir, "all_results.json"), "w") as f:
+        results_path = os.path.join(config.results_dir, "all_results.json")
+        with open(results_path, "w") as f:
             json.dump(all_results, f, indent=2, default=str)
+        logger.info(f"\nAll results saved to: {results_path}")
     
     else:
         results = evaluate_model(args.model, df, config, logger)
-        with open(os.path.join(args.output_dir, f"{args.model}_results.json"), "w") as f:
+        results_path = os.path.join(config.results_dir, f"{args.model}_results.json")
+        with open(results_path, "w") as f:
             json.dump(results, f, indent=2)
+        logger.info(f"\nResults saved to: {results_path}")
     
-    logger.info(f"\nResults saved to: {args.output_dir}")
+    logger.info("\n" + "="*60)
+    logger.info("FILE LOCATIONS")
+    logger.info("="*60)
+    logger.info(f"Results directory: {config.results_dir}")
+    logger.info(f"Logs directory: {config.logs_dir}")
+    logger.info(f"Datasets directory: {config.datasets_dir}")
 
 
 if __name__ == "__main__":

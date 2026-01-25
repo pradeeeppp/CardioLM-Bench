@@ -80,6 +80,14 @@ class Config:
     output_dir: str = "./outputs/video_zsl"
     device: str = "cuda"
     
+    def __post_init__(self):
+        self.datasets_dir = os.path.join(self.output_dir, "datasets")
+        self.results_dir = os.path.join(self.output_dir, "results")
+        self.logs_dir = os.path.join(self.output_dir, "logs")
+        os.makedirs(self.datasets_dir, exist_ok=True)
+        os.makedirs(self.results_dir, exist_ok=True)
+        os.makedirs(self.logs_dir, exist_ok=True)
+    
     @property
     def model_name(self):
         if self.mode == "vision":
@@ -105,7 +113,7 @@ def setup_logging(log_dir: str, name: str) -> logging.Logger:
     logger.handlers = []
     
     fh = logging.FileHandler(os.path.join(log_dir, f"{name}.log"))
-    fh.setFormatter(logging.Formatter("%(asctime)s | %(message)s"))
+    fh.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
     logger.addHandler(fh)
     
     ch = logging.StreamHandler()
@@ -398,13 +406,15 @@ def print_results(metrics: Dict[str, float], model_name: str, logger: logging.Lo
     logger.info("="*60)
     logger.info(f"ZERO-SHOT RESULTS: {model_name}")
     logger.info("="*60)
-    logger.info(f"MAE:         {metrics['mae']:.2f}%")
-    logger.info(f"RMSE:        {metrics['rmse']:.2f}%")
-    logger.info(f"R²:          {metrics['r2']:.4f}")
-    logger.info(f"Pearson r:   {metrics['pearson_r']:.4f}")
-    logger.info(f"Spearman ρ:  {metrics['spearman_r']:.4f}")
-    logger.info(f"Within ±5%:  {metrics['within_5_pct']:.1f}%")
-    logger.info(f"Within ±10%: {metrics['within_10_pct']:.1f}%")
+    logger.info("\nRegression Metrics:")
+    logger.info(f"  MAE (Mean Absolute Error):     {metrics['mae']:.2f}%")
+    logger.info(f"  RMSE (Root Mean Squared Error): {metrics['rmse']:.2f}%")
+    logger.info(f"  R² (Coefficient of Determination): {metrics['r2']:.4f}")
+    logger.info(f"  Pearson r (Linear Correlation):  {metrics['pearson_r']:.4f}")
+    logger.info(f"  Spearman ρ (Rank Correlation):   {metrics['spearman_r']:.4f}")
+    logger.info("\nAccuracy Thresholds:")
+    logger.info(f"  Within ±5%:  {metrics['within_5_pct']:.1f}%")
+    logger.info(f"  Within ±10%: {metrics['within_10_pct']:.1f}%")
     logger.info("="*60)
 
 
@@ -463,11 +473,19 @@ def evaluate_model(model_key: str, df: pd.DataFrame, video_dir: str, config: Con
 def main():
     args = parse_args()
     
-    os.makedirs(args.output_dir, exist_ok=True)
     set_seed(args.seed)
     
+    config = Config(
+        mode=args.mode,
+        use_4bit=not args.no_4bit,
+        max_samples=args.max_samples,
+        seed=args.seed,
+        output_dir=args.output_dir,
+    )
+    config.__post_init__()
+    
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    logger = setup_logging(args.output_dir, f"video_zsl_{timestamp}")
+    logger = setup_logging(config.logs_dir, f"video_zsl_{timestamp}")
     
     logger.info("="*60)
     logger.info("VIDEO ZERO-SHOT - ECHONET EF PREDICTION")
@@ -480,14 +498,6 @@ def main():
     logger.info(f"Loading data: {args.data}")
     df = prepare_data(args.data, args.max_samples)
     logger.info(f"Samples: {len(df)}")
-    
-    config = Config(
-        mode=args.mode,
-        use_4bit=not args.no_4bit,
-        max_samples=args.max_samples,
-        seed=args.seed,
-        output_dir=args.output_dir,
-    )
     
     # Evaluate
     if args.all_models:
@@ -502,22 +512,33 @@ def main():
         logger.info("\n" + "="*60)
         logger.info("SUMMARY - ALL MODELS")
         logger.info("="*60)
+        logger.info(f"{'Model':<20} {'MAE (%)':<12} {'RMSE (%)':<12} {'R²':<12} {'Pearson r':<12} {'Within ±5%':<12}")
+        logger.info("-"*80)
         for model_key, result in all_results.items():
             if result["status"] == "success":
                 m = result["metrics"]
-                logger.info(f"{model_key}: MAE={m['mae']:.2f}%, R²={m['r2']:.4f}")
+                logger.info(f"{model_key:<20} {m['mae']:<12.2f} {m['rmse']:<12.2f} {m['r2']:<12.4f} {m['pearson_r']:<12.4f} {m['within_5_pct']:<12.1f}")
             else:
-                logger.info(f"{model_key}: ERROR")
+                logger.info(f"{model_key:<20} ERROR: {result.get('error', 'Unknown')}")
         
-        with open(os.path.join(args.output_dir, "all_results.json"), "w") as f:
+        results_path = os.path.join(config.results_dir, "all_results.json")
+        with open(results_path, "w") as f:
             json.dump(all_results, f, indent=2, default=str)
+        logger.info(f"\nAll results saved to: {results_path}")
     
     else:
         results = evaluate_model(args.model, df, args.video_dir, config, logger)
-        with open(os.path.join(args.output_dir, f"{args.model}_results.json"), "w") as f:
+        results_path = os.path.join(config.results_dir, f"{args.model}_results.json")
+        with open(results_path, "w") as f:
             json.dump(results, f, indent=2, default=str)
+        logger.info(f"\nResults saved to: {results_path}")
     
-    logger.info(f"\nResults saved to: {args.output_dir}")
+    logger.info("\n" + "="*60)
+    logger.info("FILE LOCATIONS")
+    logger.info("="*60)
+    logger.info(f"Results directory: {config.results_dir}")
+    logger.info(f"Logs directory: {config.logs_dir}")
+    logger.info(f"Datasets directory: {config.datasets_dir}")
 
 
 if __name__ == "__main__":

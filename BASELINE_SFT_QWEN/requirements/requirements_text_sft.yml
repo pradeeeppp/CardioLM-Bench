@@ -1,0 +1,63 @@
+# =============================================================================
+# REQUIREMENTS FOR TEXT SFT (Framingham CHD Prediction)
+# =============================================================================
+# Install: conda env create -f requirements_text_sft.yml
+# Or: pip install -r requirements_text_sft.yml (if converted to requirements.txt)
+# =============================================================================
+
+name: text_sft_env
+channels:
+  - pytorch
+  - nvidia
+  - conda-forge
+  - defaults
+
+dependencies:
+  # Python
+  - python=3.10
+  
+  # PyTorch with CUDA support
+  - pytorch=2.2.0
+  - torchvision=0.17.0
+  - torchaudio=2.2.0
+  - pytorch-cuda=12.1
+  
+  # Core scientific
+  - numpy>=1.24.0
+  - pandas>=2.0.0
+  - scipy>=1.11.0
+  - scikit-learn>=1.3.0
+  
+  # Utilities
+  - tqdm>=4.65.0
+  - pyyaml>=6.0
+  - pip
+  
+  # Pip packages
+  - pip:
+    # Transformers ecosystem
+    - transformers>=4.40.0
+    - accelerate>=0.28.0
+    - peft>=0.10.0
+    - bitsandbytes>=0.43.0
+    - safetensors>=0.4.0
+    
+    # Tokenizers
+    - sentencepiece>=0.1.99
+    - tiktoken>=0.5.0
+    
+    # Evaluation
+    - evaluate>=0.4.0
+    
+    # Logging
+    - tensorboard>=2.15.0
+    - wandb>=0.16.0
+    
+    # HuggingFace Hub
+    - huggingface-hub>=0.21.0
+    
+    # Dataset download
+    - kaggle>=1.5.0
+    
+    # Flash attention (optional, for speed)
+    - flash-attn>=2.5.0

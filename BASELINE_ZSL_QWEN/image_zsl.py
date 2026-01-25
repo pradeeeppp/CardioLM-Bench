@@ -63,6 +63,14 @@ class Config:
     output_dir: str = "./outputs/image_zsl"
     device: str = "cuda"
     
+    def __post_init__(self):
+        self.datasets_dir = os.path.join(self.output_dir, "datasets")
+        self.results_dir = os.path.join(self.output_dir, "results")
+        self.logs_dir = os.path.join(self.output_dir, "logs")
+        os.makedirs(self.datasets_dir, exist_ok=True)
+        os.makedirs(self.results_dir, exist_ok=True)
+        os.makedirs(self.logs_dir, exist_ok=True)
+    
     @property
     def model_name(self):
         return VISION_MODELS.get(self.model_key, self.model_key)
@@ -86,7 +94,7 @@ def setup_logging(log_dir: str, name: str) -> logging.Logger:
     logger.handlers = []
     
     fh = logging.FileHandler(os.path.join(log_dir, f"{name}.log"))
-    fh.setFormatter(logging.Formatter("%(asctime)s | %(message)s"))
+    fh.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
     logger.addHandler(fh)
     
     ch = logging.StreamHandler()
@@ -311,12 +319,12 @@ def print_results(metrics: Dict[str, float], model_name: str, logger: logging.Lo
     logger.info("="*60)
     logger.info(f"ZERO-SHOT RESULTS: {model_name}")
     logger.info("="*60)
-    logger.info(f"Macro F1:     {metrics['macro_f1']:.4f}")
-    logger.info(f"Micro F1:     {metrics['micro_f1']:.4f}")
-    logger.info(f"Hamming Loss: {metrics['hamming_loss']:.4f}")
-    logger.info(f"Exact Match:  {metrics['exact_match']:.4f}")
-    logger.info("-"*60)
-    logger.info("Per-class F1:")
+    logger.info("\nOverall Metrics:")
+    logger.info(f"  Macro F1:     {metrics['macro_f1']:.4f}")
+    logger.info(f"  Micro F1:     {metrics['micro_f1']:.4f}")
+    logger.info(f"  Hamming Loss: {metrics['hamming_loss']:.4f} (lower is better)")
+    logger.info(f"  Exact Match:  {metrics['exact_match']:.4f} ({metrics['exact_match']*100:.1f}%)")
+    logger.info("\nPer-class F1 Scores:")
     for cond in NIH_CONDITIONS:
         f1 = metrics.get(f"f1_{cond}", 0)
         logger.info(f"  {cond:<20}: {f1:.4f}")
@@ -366,11 +374,18 @@ def evaluate_model(model_key: str, df: pd.DataFrame, image_dir: str, config: Con
 def main():
     args = parse_args()
     
-    os.makedirs(args.output_dir, exist_ok=True)
     set_seed(args.seed)
     
+    config = Config(
+        use_4bit=not args.no_4bit,
+        max_samples=args.max_samples,
+        seed=args.seed,
+        output_dir=args.output_dir,
+    )
+    config.__post_init__()
+    
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    logger = setup_logging(args.output_dir, f"image_zsl_{timestamp}")
+    logger = setup_logging(config.logs_dir, f"image_zsl_{timestamp}")
     
     logger.info("="*60)
     logger.info("IMAGE ZERO-SHOT - NIH CHEST X-RAY")
@@ -384,13 +399,6 @@ def main():
     df = prepare_data(args.data, args.image_dir, args.max_samples)
     logger.info(f"Samples: {len(df)}")
     
-    config = Config(
-        use_4bit=not args.no_4bit,
-        max_samples=args.max_samples,
-        seed=args.seed,
-        output_dir=args.output_dir,
-    )
-    
     # Evaluate
     if args.all_models:
         all_results = {}
@@ -402,22 +410,33 @@ def main():
         logger.info("\n" + "="*60)
         logger.info("SUMMARY - ALL MODELS")
         logger.info("="*60)
+        logger.info(f"{'Model':<20} {'Macro F1':<12} {'Micro F1':<12} {'Hamming Loss':<15} {'Exact Match':<12}")
+        logger.info("-"*70)
         for model_key, result in all_results.items():
             if result["status"] == "success":
                 m = result["metrics"]
-                logger.info(f"{model_key}: Macro F1={m['macro_f1']:.4f}, Micro F1={m['micro_f1']:.4f}")
+                logger.info(f"{model_key:<20} {m['macro_f1']:<12.4f} {m['micro_f1']:<12.4f} {m['hamming_loss']:<15.4f} {m['exact_match']:<12.4f}")
             else:
-                logger.info(f"{model_key}: ERROR")
+                logger.info(f"{model_key:<20} ERROR: {result.get('error', 'Unknown')}")
         
-        with open(os.path.join(args.output_dir, "all_results.json"), "w") as f:
+        results_path = os.path.join(config.results_dir, "all_results.json")
+        with open(results_path, "w") as f:
             json.dump(all_results, f, indent=2, default=str)
+        logger.info(f"\nAll results saved to: {results_path}")
     
     else:
         results = evaluate_model(args.model, df, args.image_dir, config, logger)
-        with open(os.path.join(args.output_dir, f"{args.model}_results.json"), "w") as f:
+        results_path = os.path.join(config.results_dir, f"{args.model}_results.json")
+        with open(results_path, "w") as f:
             json.dump(results, f, indent=2, default=str)
+        logger.info(f"\nResults saved to: {results_path}")
     
-    logger.info(f"\nResults saved to: {args.output_dir}")
+    logger.info("\n" + "="*60)
+    logger.info("FILE LOCATIONS")
+    logger.info("="*60)
+    logger.info(f"Results directory: {config.results_dir}")
+    logger.info(f"Logs directory: {config.logs_dir}")
+    logger.info(f"Datasets directory: {config.datasets_dir}")
 
 
 if __name__ == "__main__":

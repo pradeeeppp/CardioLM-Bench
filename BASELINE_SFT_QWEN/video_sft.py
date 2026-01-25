@@ -31,6 +31,9 @@ import re
 import time
 import argparse
 import logging
+import subprocess
+import zipfile
+from pathlib import Path
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from typing import Dict, List, Optional, Any, Tuple
@@ -94,7 +97,7 @@ class Config:
     num_epochs: int = 10
     batch_size: int = 4
     gradient_accumulation_steps: int = 8
-    learning_rate: float = 1e-4
+    learning_rate: float = 5e-5
     weight_decay: float = 0.01
     warmup_ratio: float = 0.1
     max_grad_norm: float = 1.0
@@ -126,9 +129,13 @@ class Config:
             self.model_name = VISION_MODELS.get(self.model_key, self.model_key)
         else:
             self.model_name = TEXT_MODELS.get(self.model_key, self.model_key)
+        self.datasets_dir = os.path.join(self.project_root, "datasets")
         self.checkpoint_dir = os.path.join(self.project_root, "checkpoints")
+        self.results_dir = os.path.join(self.project_root, "results")
         self.logs_dir = os.path.join(self.project_root, "logs")
+        os.makedirs(self.datasets_dir, exist_ok=True)
         os.makedirs(self.checkpoint_dir, exist_ok=True)
+        os.makedirs(self.results_dir, exist_ok=True)
         os.makedirs(self.logs_dir, exist_ok=True)
     
     def save(self, path: str):
@@ -187,6 +194,120 @@ def get_ef_category(ef: float) -> str:
         if low <= ef < high:
             return desc
     return "Normal EF"
+
+
+# =============================================================================
+# DATASET DOWNLOAD
+# =============================================================================
+
+def download_echonet_dataset(datasets_dir: str, logger: Optional[logging.Logger] = None) -> Tuple[str, str]:
+    """Download EchoNet-Dynamic dataset from Kaggle"""
+    dataset_dir = os.path.join(datasets_dir, "echonet-dynamic")
+    csv_path = os.path.join(dataset_dir, "FileList.csv")
+    videos_dir = os.path.join(dataset_dir, "Videos")
+    
+    # Check if already downloaded
+    if os.path.exists(csv_path) and os.path.exists(videos_dir):
+        if logger:
+            logger.info(f"Dataset already exists at {dataset_dir}")
+        else:
+            print(f"Dataset already exists at {dataset_dir}")
+        return csv_path, videos_dir
+    
+    if logger:
+        logger.info("="*60)
+        logger.info("DOWNLOADING ECHONET-DYNAMIC DATASET")
+        logger.info("="*60)
+        logger.info(f"Download location: {dataset_dir}")
+        logger.info("Downloading FULL dataset (~7GB). This will take time...")
+    else:
+        print("="*60)
+        print("DOWNLOADING ECHONET-DYNAMIC DATASET")
+        print("="*60)
+        print(f"Download location: {dataset_dir}")
+        print("Downloading FULL dataset (~7GB). This will take time...")
+    
+    os.makedirs(dataset_dir, exist_ok=True)
+    
+    # Check for Kaggle credentials
+    kaggle_dir = os.path.expanduser("~/.kaggle")
+    kaggle_json = os.path.join(kaggle_dir, "kaggle.json")
+    
+    if not os.path.exists(kaggle_json):
+        raise FileNotFoundError(
+            f"Kaggle credentials not found at {kaggle_json}. "
+            "Please create kaggle.json with your username and key. "
+            "See: https://github.com/Kaggle/kaggle-api#api-credentials"
+        )
+    
+    # Download using Kaggle API
+    try:
+        from kaggle.api.kaggle_api_extended import KaggleApi
+        api = KaggleApi()
+        api.authenticate()
+        
+        api.dataset_download_files(
+            dataset='mahnurrahman/echonet-dynamic',
+            path=dataset_dir,
+            quiet=False,
+            unzip=True
+        )
+        
+        # Find the actual CSV and Videos directory
+        # Dataset might be in subdirectory
+        for root, dirs, files in os.walk(dataset_dir):
+            if "FileList.csv" in files:
+                csv_path = os.path.join(root, "FileList.csv")
+            if "Videos" in dirs:
+                videos_dir = os.path.join(root, "Videos")
+        
+        # If not found, check common locations
+        possible_paths = [
+            os.path.join(dataset_dir, "EchoNet-Dynamic"),
+            os.path.join(dataset_dir, "echonet-dynamic"),
+            dataset_dir
+        ]
+        
+        for path in possible_paths:
+            if os.path.exists(path):
+                potential_csv = os.path.join(path, "FileList.csv")
+                potential_videos = os.path.join(path, "Videos")
+                if os.path.exists(potential_csv):
+                    csv_path = potential_csv
+                if os.path.exists(potential_videos):
+                    videos_dir = potential_videos
+        
+        if logger:
+            logger.info(f"✓ Download complete! CSV: {csv_path}, Videos: {videos_dir}")
+        else:
+            print(f"✓ Download complete! CSV: {csv_path}, Videos: {videos_dir}")
+        
+        return csv_path, videos_dir
+        
+    except ImportError:
+        # Fallback to command line
+        if logger:
+            logger.info("Kaggle API not available, trying command line...")
+        else:
+            print("Kaggle API not available, trying command line...")
+        
+        result = subprocess.run(
+            ["kaggle", "datasets", "download", "-d", "mahnurrahman/echonet-dynamic", "-p", dataset_dir, "--unzip"],
+            capture_output=True,
+            text=True
+        )
+        
+        if result.returncode != 0:
+            raise RuntimeError(f"Failed to download dataset: {result.stderr}")
+        
+        # Find files
+        for root, dirs, files in os.walk(dataset_dir):
+            if "FileList.csv" in files:
+                csv_path = os.path.join(root, "FileList.csv")
+            if "Videos" in dirs:
+                videos_dir = os.path.join(root, "Videos")
+        
+        return csv_path, videos_dir
 
 
 # =============================================================================
@@ -319,6 +440,9 @@ class EchoNetVisionDataset(Dataset):
         row = self.df.iloc[idx]
         ef = float(row["EF"])
         video_name = row.get("FileName", f"{idx}.avi")
+        # Add .avi extension if not present
+        if not video_name.endswith('.avi'):
+            video_name = video_name + '.avi'
         video_path = os.path.join(self.video_dir, video_name)
         
         # Extract frames
@@ -343,7 +467,7 @@ class VisionCollator:
     def __init__(self, processor, num_frames: int = 4):
         self.processor = processor
         self.num_frames = num_frames
-        self.question = "Analyze this echocardiogram video and estimate the left ventricular ejection fraction (EF) as a percentage."
+        self.question = "You are a cardiologist analyzing an echocardiogram. Estimate the left ventricular ejection fraction (EF) as a percentage. Respond with the EF value followed by a percentage sign (e.g., '55%')."
     
     def __call__(self, batch: List[Dict]) -> Dict[str, torch.Tensor]:
         texts = []
@@ -381,9 +505,44 @@ class VisionCollator:
             return_tensors="pt",
         )
         
+        # Create labels with proper masking
         labels = inputs["input_ids"].clone()
-        if self.processor.tokenizer.pad_token_id:
+        
+        # Create inference prompt (without assistant response) to find where to mask
+        inference_texts = []
+        for image in all_images:
+            inference_messages = [
+                {"role": "user", "content": [
+                    {"type": "image", "image": image},
+                    {"type": "text", "text": self.question}
+                ]}
+            ]
+            inference_text = self.processor.apply_chat_template(inference_messages, tokenize=False, add_generation_prompt=True)
+            inference_texts.append(inference_text)
+        
+        # Tokenize inference prompts to find mask length
+        inference_inputs = self.processor(
+            text=inference_texts,
+            images=all_images,
+            padding=True,
+            truncation=True,
+            return_tensors="pt",
+        )
+        
+        # Mask input portion (user prompt) - only train on assistant response
+        inference_lengths = (inference_inputs["input_ids"] != self.processor.tokenizer.pad_token_id).sum(dim=1)
+        label_lengths = (labels != self.processor.tokenizer.pad_token_id).sum(dim=1)
+        
+        for i in range(len(batch)):
+            mask_length = inference_lengths[i].item()
+            label_len = label_lengths[i].item()
+            if mask_length < label_len:
+                labels[i][:mask_length] = -100
+        
+        # Also mask padding tokens
+        if self.processor.tokenizer.pad_token_id is not None:
             labels[labels == self.processor.tokenizer.pad_token_id] = -100
+        
         inputs["labels"] = labels
         inputs["ef_values"] = torch.tensor(ef_values, dtype=torch.float32)
         
@@ -391,7 +550,7 @@ class VisionCollator:
 
 
 def prepare_data(data_path: str, video_dir: str, processor_or_tokenizer, config: Config, max_samples: Optional[int] = None):
-    """Prepare dataloaders"""
+    """Prepare dataloaders - uses complete dataset (max_samples ignored)"""
     
     df = pd.read_csv(data_path)
     
@@ -399,8 +558,8 @@ def prepare_data(data_path: str, video_dir: str, processor_or_tokenizer, config:
     if "EF" in df.columns:
         df = df.dropna(subset=["EF"])
     
-    if max_samples:
-        df = df.head(max_samples)
+    # Note: max_samples is kept for API compatibility but not used
+    # to ensure we use the complete dataset
     
     # Split
     n = len(df)
@@ -412,7 +571,19 @@ def prepare_data(data_path: str, video_dir: str, processor_or_tokenizer, config:
     val_df = df.iloc[indices[n_train:n_train + n_val]]
     test_df = df.iloc[indices[n_train + n_val:]]
     
-    print(f"Splits: Train={len(train_df)}, Val={len(val_df)}, Test={len(test_df)}")
+    # Filter out rows with missing videos
+    def check_video_exists(row):
+        video_name = row.get("FileName", f"{row.name}.avi")
+        if not video_name.endswith('.avi'):
+            video_name = video_name + '.avi'
+        video_path = os.path.join(video_dir, video_name)
+        return os.path.exists(video_path)
+    
+    train_df = train_df[train_df.apply(check_video_exists, axis=1)]
+    val_df = val_df[val_df.apply(check_video_exists, axis=1)]
+    test_df = test_df[test_df.apply(check_video_exists, axis=1)]
+    
+    print(f"Splits (after filtering): Train={len(train_df)}, Val={len(val_df)}, Test={len(test_df)}")
     
     if config.mode == "text":
         train_ds = EchoNetTextDataset(train_df, processor_or_tokenizer, config.max_seq_length)
@@ -559,8 +730,25 @@ def compute_regression_metrics(y_true: List[float], y_pred: List[float]) -> Dict
 # TRAINING
 # =============================================================================
 
-def validate(model, val_loader, config) -> Dict[str, float]:
-    """Validation"""
+def parse_ef_from_text(text: str) -> float:
+    """Parse EF value from generated text"""
+    # Look for percentage pattern
+    match = re.search(r'(\d+\.?\d*)\s*%', text)
+    if match:
+        return float(match.group(1))
+    
+    # Look for just a number
+    match = re.search(r'\b(\d+\.?\d*)\b', text)
+    if match:
+        val = float(match.group(1))
+        # Clamp to reasonable EF range
+        return max(0.0, min(100.0, val))
+    
+    return 50.0  # Default fallback
+
+
+def validate(model, val_loader, config, processor, max_val_samples: int = 200) -> Dict[str, float]:
+    """Validation with actual model inference"""
     model.eval()
     total_loss = 0
     num_batches = 0
@@ -568,16 +756,60 @@ def validate(model, val_loader, config) -> Dict[str, float]:
     all_true = []
     all_pred = []
     
+    question = "You are a cardiologist analyzing an echocardiogram. Estimate the left ventricular ejection fraction (EF) as a percentage. Respond with the EF value followed by a percentage sign (e.g., '55%')."
+    
+    samples_processed = 0
+    
     for batch in tqdm(val_loader, desc="Validating", leave=False):
+        if samples_processed >= max_val_samples:
+            break
+            
         ef_values = batch.pop("ef_values")
-        batch = {k: v.to(config.device) for k, v in batch.items()}
+        batch_for_loss = {k: v.to(config.device) for k, v in batch.items()}
         
         with torch.no_grad():
-            outputs = model(**batch)
+            # Compute loss
+            outputs = model(**batch_for_loss)
             total_loss += outputs.loss.item()
+            
+            # Generate predictions
+            input_ids = batch_for_loss["input_ids"]
+            pixel_values = batch_for_loss.get("pixel_values")
+            
+            # Generate text for each sample in batch
+            for i in range(input_ids.shape[0]):
+                if samples_processed >= max_val_samples:
+                    break
+                    
+                # Create inference input
+                single_input_ids = input_ids[i:i+1]
+                single_pixel_values = pixel_values[i:i+1] if pixel_values is not None else None
+                
+                # Generate
+                generate_kwargs = {
+                    "input_ids": single_input_ids,
+                    "max_new_tokens": 20,
+                    "do_sample": False,
+                    "pad_token_id": processor.tokenizer.pad_token_id or processor.tokenizer.eos_token_id,
+                }
+                if single_pixel_values is not None:
+                    generate_kwargs["pixel_values"] = single_pixel_values
+                
+                generated_ids = model.generate(**generate_kwargs)
+                
+                # Decode only the new tokens
+                generated_text = processor.tokenizer.decode(
+                    generated_ids[0][single_input_ids.shape[1]:], 
+                    skip_special_tokens=True
+                )
+                
+                # Parse EF from generated text
+                pred_ef = parse_ef_from_text(generated_text)
+                
+                all_true.append(ef_values[i].item())
+                all_pred.append(pred_ef)
+                samples_processed += 1
         
-        all_true.extend(ef_values.tolist())
-        all_pred.extend(ef_values.tolist())  # Placeholder
         num_batches += 1
     
     avg_loss = total_loss / num_batches if num_batches > 0 else 0
@@ -655,7 +887,7 @@ def train(model, processor, train_loader, val_loader, config, logger, resume_pat
             pbar.set_postfix({"loss": f"{loss.item() * config.gradient_accumulation_steps:.4f}"})
         
         avg_loss = epoch_loss / num_batches
-        val_metrics = validate(model, val_loader, config)
+        val_metrics = validate(model, val_loader, config, processor)
         
         logger.info(f"Epoch {epoch}: train_loss={avg_loss:.4f}, val_mae={val_metrics['val_mae']:.2f}%")
         
@@ -689,16 +921,16 @@ def train(model, processor, train_loader, val_loader, config, logger, resume_pat
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Video SFT for EchoNet EF Prediction")
-    parser.add_argument("--data", type=str, required=True)
-    parser.add_argument("--video-dir", type=str, default="")
+    parser.add_argument("--data", type=str, default=None, help="Path to FileList.csv (auto-downloads if not provided)")
+    parser.add_argument("--video-dir", type=str, default=None, help="Path to Videos directory (auto-downloads if not provided)")
     parser.add_argument("--model", type=str, default="qwen2-vl-2b")
     parser.add_argument("--mode", type=str, default="vision", choices=["vision", "text"])
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--batch-size", type=int, default=4)
-    parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--lr", type=float, default=5e-5)
     parser.add_argument("--resume", type=str, default=None)
     parser.add_argument("--output-dir", type=str, default="./outputs/video_sft")
-    parser.add_argument("--max-samples", type=int, default=None)
+    parser.add_argument("--max-samples", type=int, default=None, help="DEPRECATED: Not used, full dataset is always used")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--no-4bit", action="store_true")
     return parser.parse_args()
@@ -730,20 +962,64 @@ def main():
     logger.info(f"Model: {config.model_name}")
     logger.info(f"Mode: {config.mode}")
     
+    # Download dataset if not provided
+    if args.data is None or args.video_dir is None:
+        logger.info("Dataset paths not provided, downloading dataset...")
+        data_path, video_dir = download_echonet_dataset(config.datasets_dir, logger)
+    else:
+        data_path = args.data
+        video_dir = args.video_dir
+    
+    logger.info(f"Data CSV: {data_path}")
+    logger.info(f"Video directory: {video_dir}")
+    
     if torch.cuda.is_available():
         logger.info(f"GPU: {torch.cuda.get_device_name(0)}")
     
     model, processor = load_model(config, args.resume)
     train_loader, val_loader, test_loader = prepare_data(
-        args.data, args.video_dir, processor, config, args.max_samples
+        data_path, video_dir, processor, config, args.max_samples
     )
     
     results = train(model, processor, train_loader, val_loader, config, logger, args.resume)
     
-    with open(os.path.join(config.project_root, "results.json"), "w") as f:
+    # Print all metrics
+    logger.info("="*60)
+    logger.info("FINAL TRAINING RESULTS")
+    logger.info("="*60)
+    logger.info(f"Best MAE: {results.get('best_mae', 'N/A'):.2f}%")
+    
+    # Load best checkpoint metrics for detailed results
+    best_checkpoint = os.path.join(config.checkpoint_dir, "best", "metrics.json")
+    if os.path.exists(best_checkpoint):
+        with open(best_checkpoint, 'r') as f:
+            best_metrics = json.load(f)
+        logger.info("\nBest Checkpoint Metrics:")
+        for key, value in sorted(best_metrics.items()):
+            if isinstance(value, (int, float)):
+                if key.startswith("val_mae") or key.startswith("val_rmse"):
+                    logger.info(f"  {key}: {value:.2f}%")
+                elif key.startswith("val_r2") or key.startswith("val_pearson") or key.startswith("val_spearman"):
+                    logger.info(f"  {key}: {value:.4f}")
+                elif key.startswith("val_within"):
+                    logger.info(f"  {key}: {value:.1f}%")
+                else:
+                    logger.info(f"  {key}: {value:.4f}")
+            else:
+                logger.info(f"  {key}: {value}")
+    
+    # Save results to results directory
+    results_path = os.path.join(config.results_dir, "results.json")
+    with open(results_path, "w") as f:
         json.dump(results, f, indent=2)
     
-    logger.info(f"Results saved to: {config.project_root}")
+    logger.info("\n" + "="*60)
+    logger.info("FILE LOCATIONS")
+    logger.info("="*60)
+    logger.info(f"Results saved to: {results_path}")
+    logger.info(f"Checkpoints saved to: {config.checkpoint_dir}")
+    logger.info(f"Dataset stored at: {config.datasets_dir}")
+    logger.info(f"Logs stored at: {config.logs_dir}")
 
 
 if __name__ == "__main__":
